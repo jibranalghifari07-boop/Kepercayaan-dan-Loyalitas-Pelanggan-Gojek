@@ -1,0 +1,219 @@
+---
+title: "Analisis Kepercayaan dan Loyalitas Pelanggan Gojek"
+author: "Peneliti"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    number_sections: true
+  word_document:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+# Package
+
+```{r load-packages}
+
+library(readr)
+library(dplyr)
+library(psych)
+library(lmtest)
+```
+
+# Data Asli
+
+Tahap ini memuat dan menyimpan jawaban asli responden dari file CSV tanpa mengubah nilai aslinya.
+
+```{r data-asli}
+data_asli <- read_csv(
+  "Kepercayaan dan Loyalitas Pelanggan Gojek (Jawaban) - Form Responses 1.csv",
+  show_col_types = FALSE
+)
+
+# Menampilkan dimensi dan struktur data asli
+dim(data_asli)
+glimpse(data_asli)
+```
+
+# Data Numerik
+
+Mengonversi jawaban item kuesioner menjadi angka skala Likert **1–5** serta memfilter responden yang tidak mengisi item kuesioner (`NA`).
+
+```{r data-numerik}
+# Kolom ke-6 hingga ke-17 berisi 12 item pertanyaan kuesioner (3 item per variabel)
+item_cols <- names(data_asli)[6:17]
+
+data_numerik <- data_asli %>%
+  mutate(across(all_of(item_cols), ~ suppressWarnings(as.numeric(as.character(.))))) %>%
+  mutate(across(all_of(item_cols), ~ ifelse(. >= 1 & . <= 5, ., NA_real_)))
+
+# Menghapus baris responden yang seluruh item kuesionernya kosong (NA)
+data_numerik_bersih <- data_numerik %>%
+  filter(if_any(all_of(item_cols), ~ !is.na(.)))
+
+#Menghapus jawaban yang tidak konsisten
+data_numerik_bersih <- data_numerik %>%
+  filter(if_any(all_of(item_cols), ~ !is.na(.))) %>%
+  filter(`Seberapa sering kamu menggunakan gojek` != "Tidak pernah")
+
+cat("Jumlah responden awal  :", nrow(data_numerik), "\n")
+cat("Jumlah responden valid :", nrow(data_numerik_bersih), "\n")
+cat("Dikeluarkan (jawaban tidak konsisten):", 54 - nrow(data_numerik_bersih), "\n")
+```
+
+# Skor Variabel
+
+Menghitung skor total maupun skor rata-rata untuk masing-masing variabel penelitian:
+
+* **X1 (Promo):** Item 1–3
+* **X2 (Kemudahan Aplikasi):** Item 4–6
+* **X3 (Kepercayaan Driver & Keamanan):** Item 7–9
+* **Y (Loyalitas Pelanggan):** Item 10–12
+
+```{r skor-variabel}
+x1_cols <- item_cols[1:3]
+x2_cols <- item_cols[4:6]
+x3_cols <- item_cols[7:9]
+y_cols  <- item_cols[10:12]
+
+data_skor <- data_numerik_bersih %>%
+  mutate(
+    # Skor Total
+    X1_total = rowSums(across(all_of(x1_cols)), na.rm = FALSE),
+    X2_total = rowSums(across(all_of(x2_cols)), na.rm = FALSE),
+    X3_total = rowSums(across(all_of(x3_cols)), na.rm = FALSE),
+    Y_total  = rowSums(across(all_of(y_cols)),  na.rm = FALSE),
+
+    # Skor Rata-rata (Skala 1-5)
+    X1_mean  = rowMeans(across(all_of(x1_cols)), na.rm = FALSE),
+    X2_mean  = rowMeans(across(all_of(x2_cols)), na.rm = FALSE),
+    X3_mean  = rowMeans(across(all_of(x3_cols)), na.rm = FALSE),
+    Y_mean   = rowMeans(across(all_of(y_cols)),  na.rm = FALSE)
+  )
+
+# Ringkasan deskriptif skor variabel
+summary(data_skor %>% select(X1_total, X2_total, X3_total, Y_total))
+```
+
+# Uji Validitas
+
+Memeriksa validitas setiap item pertanyaan menggunakan **Corrected Item-Total Correlation** ($r_{\text{hitung}}$) dibandingkan dengan $r_{\text{tabel}}$ pada tingkat signifikansi $\alpha = 0{,}05$ (dua arah). Item dinyatakan **Valid** apabila $|r_{\text{hitung}}| \ge r_{\text{tabel}}$.
+
+```{r uji-validitas}
+uji_validitas_variabel <- function(df_sub, nama_var) {
+  n_obs <- nrow(na.omit(df_sub))
+  t_kritis <- qt(1 - 0.05 / 2, df = n_obs - 2)
+  r_tabel <- t_kritis / sqrt(n_obs - 2 + t_kritis^2)
+
+  total_skor <- rowSums(df_sub)
+  hasil <- sapply(names(df_sub), function(col) {
+    skor_tanpa_item <- total_skor - df_sub[[col]]
+    r_hitung <- suppressWarnings(cor(df_sub[[col]], skor_tanpa_item, use = "complete.obs"))
+    status <- ifelse(abs(r_hitung) >= r_tabel, "Valid", "Tidak Valid")
+    c(r_hitung = round(r_hitung, 4), r_tabel = round(r_tabel, 4), status = status)
+  })
+
+  out <- as.data.frame(t(hasil), stringsAsFactors = FALSE)
+  out$Variabel <- nama_var
+  out$Item <- rownames(out)
+  out$r_hitung <- as.numeric(out$r_hitung)
+  out$r_tabel <- as.numeric(out$r_tabel)
+  rownames(out) <- NULL
+  out[, c("Variabel", "Item", "r_hitung", "r_tabel", "status")]
+}
+
+hasil_validitas <- bind_rows(
+  uji_validitas_variabel(data_numerik_bersih[x1_cols], "X1"),
+  uji_validitas_variabel(data_numerik_bersih[x2_cols], "X2"),
+  uji_validitas_variabel(data_numerik_bersih[x3_cols], "X3"),
+  uji_validitas_variabel(data_numerik_bersih[y_cols],  "Y")
+)
+
+knitr::kable(hasil_validitas, caption = "Hasil Uji Validitas Item Kuesioner")
+```
+
+# Uji Reliabilitas
+
+Memeriksa konsistensi internal instrumen kuesioner menggunakan nilai **Cronbach's Alpha**. Instrumen umumnya dinyatakan reliabel apabila nilai Cronbach's Alpha $\ge 0{,}70$.
+
+```{r uji-reliabilitas}
+rel_x1  <- psych::alpha(data_numerik_bersih[x1_cols], check.keys = TRUE)
+rel_x2  <- psych::alpha(data_numerik_bersih[x2_cols], check.keys = TRUE)
+rel_x3  <- psych::alpha(data_numerik_bersih[x3_cols], check.keys = TRUE)
+rel_y   <- psych::alpha(data_numerik_bersih[y_cols],  check.keys = TRUE)
+rel_all <- psych::alpha(data_numerik_bersih[item_cols], check.keys = TRUE)
+
+ringkasan_reliabilitas <- data.frame(
+  Variabel = c("X1 (Promo)", "X2 (Kemudahan)", "X3 (Kepercayaan)", "Y (Loyalitas)", "Keseluruhan Item"),
+  Jumlah_Item = c(length(x1_cols), length(x2_cols), length(x3_cols), length(y_cols), length(item_cols)),
+  Cronbach_Alpha = round(c(
+    rel_x1$total$raw_alpha,
+    rel_x2$total$raw_alpha,
+    rel_x3$total$raw_alpha,
+    rel_y$total$raw_alpha,
+    rel_all$total$raw_alpha
+  ), 4)
+) %>%
+  mutate(Keterangan = ifelse(Cronbach_Alpha >= 0.70, "Reliabel", "Kurang Reliabel"))
+
+knitr::kable(ringkasan_reliabilitas, caption = "Hasil Uji Reliabilitas (Cronbach's Alpha)")
+```
+
+# Analisis Statistik
+
+Menganalisis hubungan dan pengaruh antarvariabel melalui **Korelasi Pearson**, **Korelasi Spearman**, serta **Regresi Linear Berganda**.
+
+## Korelasi Antarvariabel
+
+```{r analisis-korelasi}
+skor_utama <- data_skor %>% select(X1_total, X2_total, X3_total, Y_total)
+
+# Korelasi Pearson & p-value
+uji_pearson <- psych::corr.test(skor_utama, use = "complete.obs", method = "pearson")
+knitr::kable(round(uji_pearson$r, 4), caption = "Matriks Korelasi Pearson (r)")
+knitr::kable(round(uji_pearson$p, 4), caption = "Nilai Signifikansi (p-value) Korelasi Pearson")
+
+# Korelasi Spearman (non-parametrik)
+matriks_spearman <- cor(skor_utama, use = "complete.obs", method = "spearman")
+knitr::kable(round(matriks_spearman, 4), caption = "Matriks Korelasi Spearman (rho)")
+```
+
+## Regresi Linear Berganda
+
+```{r analisis-regresi}
+model_regresi <- lm(Y_total ~ X1_total + X2_total + X3_total, data = data_skor)
+summary(model_regresi)
+```
+
+## Uji Asumsi Klasik
+
+Lima uji asumsi pada model regresi. Untuk semua uji di bawah ini, asumsi **terpenuhi** apabila nilai $p > 0{,}05$, kecuali VIF yang dinilai dari besarnya angka (di bawah 10, makin kecil makin baik).
+
+```{r uji-asumsi}
+# 1. Linearitas / spesifikasi model (RESET)
+resettest(model_regresi)
+
+# 2. Normalitas residual (Shapiro-Wilk)
+shapiro.test(residuals(model_regresi))
+
+# 3. Heteroskedastisitas (Breusch-Pagan)
+bptest(model_regresi)
+
+# 4. Autokorelasi (Breusch-Godfrey)
+bgtest(model_regresi)
+
+# 5. Multikolinearitas (VIF)
+if (requireNamespace("car", quietly = TRUE)) {
+  car::vif(model_regresi)
+}
+```
